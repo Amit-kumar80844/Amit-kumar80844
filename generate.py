@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
-"""Builds the three README SVGs (header map, heatmap flight, profile cards).
-
-Live data:   GH_TOKEN=xxx GH_USER=amit-kumar80844 python generate.py
-Sample data: python generate.py            (no token -> uses your screenshot data)
-"""
-import base64, datetime as dt, json, os, random, urllib.request
+"""Generate the profile's GitHub-powered SVG graphics."""
+import datetime as dt, json, os, random, urllib.request
+from urllib.parse import quote
 from xml.sax.saxutils import escape
 
 USER = os.environ.get("GH_USER", "amit-kumar80844")
@@ -24,7 +21,7 @@ LANG = {"Jupyter Notebook": "#e8590c", "Kotlin": "#a97bff", "Python": "#4b8bbe",
 def lc(name): return LANG.get(name, "#8b98a5")
 
 # ---- data ------------------------------------------------------------------
-QUERY = """query($login:String!){user(login:$login){name bio avatarUrl location
+QUERY = """query($login:String!){user(login:$login){name bio location
 followers{totalCount}
 repositories(ownerAffiliations:OWNER,isFork:false,first:100,orderBy:{field:PUSHED_AT,direction:DESC}){
  totalCount nodes{name description stargazerCount forkCount primaryLanguage{name}
@@ -51,17 +48,27 @@ def fetch():
     for wk in u["contributionsCollection"]["contributionCalendar"]["weeks"]:
         for d in wk["contributionDays"]:
             days.append((d["date"], d["contributionCount"], LEVEL[d["contributionLevel"]]))
-    avatar = None
-    try:
-        r = urllib.request.urlopen(u["avatarUrl"] + "&s=160", timeout=30)
-        avatar = "data:%s;base64,%s" % (r.headers.get_content_type(), base64.b64encode(r.read()).decode())
-    except Exception:
-        pass
     return dict(name=u["name"] or USER, bio=u["bio"], loc=u["location"] or "",
         followers=u["followers"]["totalCount"], nrepos=u["repositories"]["totalCount"],
         stars=sum(r["stargazerCount"] for r in repos), pins=pins, repos=repos, langs=langs,
-        days=days, total=u["contributionsCollection"]["contributionCalendar"]["totalContributions"],
-        avatar=avatar)
+        days=days, total=u["contributionsCollection"]["contributionCalendar"]["totalContributions"])
+
+def fetch_public_repositories():
+    """Get the current public repository list without requiring a token."""
+    url = "https://api.github.com/users/%s/repos?per_page=100&sort=pushed" % quote(USER)
+    req = urllib.request.Request(url, headers={"User-Agent": "profile-readme-generator"})
+    response = json.load(urllib.request.urlopen(req, timeout=30))
+    repos = [
+        {"name": r["name"], "primaryLanguage": {"name": r["language"]} if r["language"] else None}
+        for r in response if not r["fork"]
+    ]
+    counts = {}
+    for repo in repos:
+        language = (repo["primaryLanguage"] or {}).get("name")
+        if language:
+            counts[language] = counts.get(language, 0) + 1
+    langs = [(name, count) for name, count in sorted(counts.items(), key=lambda item: -item[1])[:5]]
+    return {"repos": repos, "langs": langs}
 
 def sample():
     rnd, today = random.Random(7), dt.date.today()
@@ -82,7 +89,7 @@ def sample():
     return dict(name="Amit Kumar", bio="Building with Jupyter Notebook on GitHub.", loc="India",
         followers=2, nrepos=32, stars=18, pins=pins, repos=repos,
         langs=[("Jupyter Notebook", 75), ("Kotlin", 16), ("Python", 6), ("HTML", 2), ("TypeScript", 2)],
-        days=days, total=413, avatar=None)
+        days=days, total=413)
 
 def streaks(days):
     cur = best = run = 0
@@ -116,8 +123,8 @@ def milestone(v):
 # ---- 1. header: metro map --------------------------------------------------
 def header(d):
     H, hx, hy = 310, W // 2, 178
-    b = text(28, 38, "Every line is a language, every stop a project.", 20, TEXT, 700)
-    b += text(28, 58, "Each line is a language I write. Each stop is one of my repositories.", 12, MUTED)
+    b = text(28, 38, "Projects, mapped by language.", 20, TEXT, 700)
+    b += text(28, 58, "Recent repositories from my GitHub profile.", 12, MUTED)
     slots = [("L", 85), ("R", 85), ("L", 271), ("R", 271), ("L", hy)]
     langs = [n for n, _ in d["langs"]][:5]
     for (side, y), name in zip(slots, langs):
@@ -135,13 +142,12 @@ def header(d):
         for i, s in enumerate(stops):
             x = x0 + (x1 - x0) * (i / (len(stops) - 1) if len(stops) > 1 else .5)
             ax = f(x)
-            b += '<circle cx="%s" cy="%s" r="6" fill="%s" stroke="#fff" stroke-width="2.5"/>' % (ax, y, BG)
-            b += text(ax, y - 14, tr(s, 13), 10, TEXT, 500, "middle")
+            repo = next(r for r in d["repos"] if r["name"] == s and (r["primaryLanguage"] or {}).get("name") == name)
+            href = escape("https://github.com/%s/%s" % (USER, repo["name"]), {'"': '&quot;'})
+            b += '<a xlink:href="%s"><title>Open %s on GitHub</title><circle cx="%s" cy="%s" r="6" fill="%s" stroke="#fff" stroke-width="2.5"/></a>' % (href, escape(repo["name"]), ax, y, BG)
+            b += '<a xlink:href="%s">%s</a>' % (href, text(ax, y - 14, tr(s, 13), 10, TEXT, 500, "middle"))
     b += '<circle cx="%s" cy="%s" r="36" fill="%s" stroke="%s" stroke-width="4"/>' % (hx, hy, BG, ACCENT)
-    if d["avatar"]:
-        b += '<clipPath id="av"><circle cx="%s" cy="%s" r="31"/></clipPath><image href="%s" x="%s" y="%s" width="62" height="62" clip-path="url(#av)"/>' % (hx, hy, d["avatar"], hx - 31, hy - 31)
-    else:
-        b += text(hx, hy + 9, "".join(w[0] for w in d["name"].split()[:2]), 26, TEXT, 700, "middle")
+    b += text(hx, hy + 9, "AK", 26, TEXT, 700, "middle")
     b += '<rect x="%s" y="%s" width="164" height="22" rx="11" fill="%s" stroke="%s"/>' % (hx - 82, hy + 44, BG, BORDER)
     b += text(hx, hy + 59, "@" + USER, 11, TEXT, 600, "middle", MONO)
     return svg(H, b)
@@ -202,10 +208,7 @@ def profile(d):
     cur, best = streaks(d["days"])
     b = card(0, 0, W, 124, "id", ACCENT)
     b += '<circle cx="70" cy="62" r="38" fill="%s" stroke="%s" stroke-width="3"/>' % (BG, ACCENT)
-    if d["avatar"]:
-        b += '<clipPath id="pa"><circle cx="70" cy="62" r="35"/></clipPath><image href="%s" x="35" y="27" width="70" height="70" clip-path="url(#pa)"/>' % d["avatar"]
-    else:
-        b += text(70, 71, "".join(w[0] for w in d["name"].split()[:2]), 24, TEXT, 700, "middle")
+    b += text(70, 71, "AK", 24, TEXT, 700, "middle")
     b += text(128, 54, d["name"], 28, TEXT, 700)
     b += text(128, 78, d["bio"] or "Building on GitHub.", 13, MUTED)
     meta = " · ".join(x for x in (d["loc"], "%s followers" % d["followers"], "%s repositories" % d["nrepos"]) if x)
@@ -257,9 +260,15 @@ def profile(d):
     return svg(H, b)
 
 if __name__ == "__main__":
-    data = fetch() if TOKEN else sample()
     os.makedirs(OUT, exist_ok=True)
-    for name, fn in (("header", header), ("heatmap", heatmap), ("profile", profile)):
+    if TOKEN:
+        data = fetch()
+        visuals = (("header", header), ("heatmap", heatmap), ("profile", profile))
+    else:
+        data = fetch_public_repositories()
+        visuals = (("header", header),)
+    for name, fn in visuals:
         with open(os.path.join(OUT, name + ".svg"), "w", encoding="utf-8") as f:
             f.write(fn(data))
-    print("wrote 3 svgs for", USER, "(live)" if TOKEN else "(sample)")
+    print("updated", ", ".join(name for name, _ in visuals), "for", USER,
+          "using live GitHub data")
